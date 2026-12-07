@@ -34,5 +34,11 @@
     },
     "ips_power": 0.65,
     "logit_bound": 500.0
+  },
+  "split_booking_planner": {
+    "min_segment_minutes": 30,
+    "handoff_gap_minutes": 20,
+    "max_candidate_plans": 50,
+    "relay_rig_switch_penalty": 15
   }
 }

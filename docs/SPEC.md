@@ -24,6 +24,12 @@
    - 对每台仪器核验：
      $$T_{\text{total}} = T_{\text{free}} + T_{\text{active\_booked}} + T_{\text{quarantined}} + T_{\text{reaped\_tombstone}}$$
      同时校验 SQLite WAL 世代指针与原子 JSON 快照文件摘要一致。
+7. **委检单分段接力组合档期（`split_booking_planner`）**：
+   - 当单台仪器不存在可容纳整单的连续长窗或资质不全时，按半开区间枚举串行分段链，同时返回**同机分段**（`same_rig=true`，少换样）与**跨机接力**（`relay=true`，可能更早完工）两类可确认组合档期。
+   - 入选仪器必须通过分片资质位图交集、凑齐 `required_certs` 全部委检项；墓碑掩码 `tombstone_mask` 命中的隔离设备在任何方案中均不得入选。
+   - 每段满足最短段长 `min_segment_minutes`（尾段同样约束），各段有效机时之和恰等于整单 `duration_minutes`；跨机切换时下段最早开始时间为 `prev_end + handoff_gap_minutes`，同机续段按半开邻接 `prev_end` 直接衔接、不重复计分钟。
+   - 排序以完工时刻 `plan_end_min` 为主键（跨机接力若更早完工可排在同机方案之前），换机次数与交接间隔作为确定性并列裁决；`effective_free_minutes = 工作机时 + 交接间隔机时`。
+   - 整单各段在**同一个 WAL 事务**（`BEGIN IMMEDIATE`/`COMMIT`）内提交：先做空闲机时池预留干跑校验，再落账；任一段落账冲突（如预订 ID 唯一约束失败）整体 `ROLLBACK`，返回 `COMBO_SEGMENT_LEDGER_FAILED`，不留下任何占位行，空闲机时池不发生变更。
 
 ## 2. 退化样本原因码表
 
@@ -37,3 +43,13 @@
 | `NO_ELIGIBLE_SLOTS` | `assay_slot_planner` | 满足资质与时窗的可用机时为空 |
 | `EMPTY_POSITIVES` | `assay_slot_planner` | 评测查询无正例标签，跳过除零 |
 | `CONSERVATION_MISMATCH` | `lab_snapshot_audit` | 仪器机时守恒方程或指针快照不一致 |
+| `NO_COMBO_SLOT` | `split_booking_planner` | 资质合格且未隔离的仪器有效机时无法凑出满足最短段长的整单分段链 |
+| `SPLIT_EMPTY_CERTS` | `split_booking_planner` | 委检单未声明任何资质项，无法进行资质交集 |
+| `SEGMENT_BELOW_MIN_LENGTH` | `split_booking_planner` | 分段方案中存在短于最短段长的段落，或最短段长参数非正 |
+| `SEGMENT_OUTSIDE_WINDOW` | `split_booking_planner` | 分段越过请求半开时窗边界 |
+| `SEGMENT_ORDER_VIOLATION` | `split_booking_planner` | 串行分段出现倒流或时间重叠 |
+| `HANDOFF_GAP_ON_SAME_RIG` | `split_booking_planner` | 同机续段被错误携带交接间隔 |
+| `HANDOFF_GAP_INSUFFICIENT` | `split_booking_planner` | 跨机接力段未留足交接间隔即开工，或交接间隔参数为负 |
+| `COMBO_CAPACITY_INSUFFICIENT` | `split_booking_planner` | 分段工作机时之和不等于整单需求 |
+| `COMBO_SEGMENT_LEDGER_FAILED` | `split_booking_planner` | 分段 WAL 落账失败或空闲池预留不匹配，整单回滚且无占位残留 |
+| `COMBO_PLAN_MISMATCH` | `split_booking_planner` | 提交的组合方案与委检单不属于同一请求 |

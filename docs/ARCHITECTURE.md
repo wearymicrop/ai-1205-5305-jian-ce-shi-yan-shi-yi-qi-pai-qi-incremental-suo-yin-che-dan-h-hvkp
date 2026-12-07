@@ -14,6 +14,7 @@
 | `计量失准撤排回滚清单` | 匹配失准停机半开窗口、撤单并生成不可变回滚清单 | `src/lab_rig_index/calib_drift_rollback/contracts.py` `src/lab_rig_index/calib_drift_rollback/drift_revoker.py` `src/lab_rig_index/calib_drift_rollback/service.py` | `tests/test_calib_drift_rollback.py` |
 | `失效与墓碑预约回收器` | 两阶段扫描超期占位与失准墓碑并向健康仪器回收机时 | `src/lab_rig_index/dead_booking_reaper/contracts.py` `src/lab_rig_index/dead_booking_reaper/tombstone_gc.py` `src/lab_rig_index/dead_booking_reaper/service.py` | `tests/test_dead_booking_reaper.py` |
 | `资质槽位多路校准规划` | 融合多路量纲分值、IPS 曝光纠偏、批不变评分与离线评测 | `src/lab_rig_index/assay_slot_planner/contracts.py` `src/lab_rig_index/assay_slot_planner/slot_scorer.py` `src/lab_rig_index/assay_slot_planner/service.py` | `tests/test_assay_slot_planner.py` |
+| `委检单分段接力组合档期` | 资质/隔离过滤、同机分段与跨机接力串行分段枚举、确定性排序与整单原子提交 | `src/lab_rig_index/split_booking_planner/contracts.py` `src/lab_rig_index/split_booking_planner/segment_builder.py` `src/lab_rig_index/split_booking_planner/service.py` | `tests/test_split_booking_planner.py` |
 | `机时守恒与快照对账` | 核验初始、可用、已排与隔离机时守恒及指针快照哈希 | `src/lab_rig_index/lab_snapshot_audit/contracts.py` `src/lab_rig_index/lab_snapshot_audit/conservation_verifier.py` `src/lab_rig_index/lab_snapshot_audit/service.py` | `tests/test_lab_snapshot_audit.py` |
 
 ## 关键工程约束与不变量
@@ -28,3 +29,6 @@
 | INV-06 | 资质分 `0..100` 与交期分 `0..1` 直接相加及尾部暴露偏置：采用分位秩融合 `RRF` + 并列平均秩 + `IPS` 逆倾向加权纠偏 | `src/lab_rig_index/assay_slot_planner/slot_scorer.py:68` | `tests/test_assay_slot_planner.py::TestAssaySlotPlanner::test_channel_scale_invariance_and_ips_tail_lift` |
 | INV-07 | 单条请求（`batch=1`）与含补齐无效槽位批请求（`batch=8`）评分不一致：严格按请求独立传播 `is_valid` 掩码，批评分误差 `<1e-6` | `src/lab_rig_index/assay_slot_planner/service.py:133` | `tests/test_assay_slot_planner.py::TestAssaySlotPlanner::test_batch_invariance_single_vs_heterogeneous_padded_batch` |
 | INV-08 | 世代切换或配置哈希变更后仍命中旧分片缓存或血缘成环：查询缓存键绑定 `(gen_id, policy_hash)` 并在提交前校验血缘无环 | `src/lab_rig_index/cert_shard_posting/service.py:80` | `tests/test_cert_shard_posting.py::TestCertShardPosting::test_tombstone_excludes_rig_and_invalidates_cache` |
+| INV-09 | 单机无连续长窗时尾段短于最短段长或跨机接力挤占交接间隔：DFS 枚举对含尾段在内的每段强制最短段长，跨机段起点不早于 `prev_end + handoff_gap_minutes` | `src/lab_rig_index/split_booking_planner/segment_builder.py:33` | `tests/test_split_booking_planner.py::TestSplitBookingPlanner::test_every_segment_respects_half_open_bounds_and_min_length` |
+| INV-10 | 资质不全或墓碑隔离仪器误入组合档期：分片位图 `eligible_mask & ~tombstone_mask` 过滤后再逐记录复核资质子集 | `src/lab_rig_index/split_booking_planner/service.py:71` | `tests/test_split_booking_planner.py::TestSplitBookingPlanner::test_incomplete_cert_rig_never_selected` |
+| INV-11 | 多段预约部分落账留下孤儿占位：先空闲池预留干跑、再单 WAL 事务整批插入，任一失败整体回滚零占位 | `src/lab_rig_index/split_booking_planner/service.py:196` | `tests/test_split_booking_planner.py::TestSplitBookingPlanner::test_submission_aborts_without_placeholder_on_ledger_failure` |

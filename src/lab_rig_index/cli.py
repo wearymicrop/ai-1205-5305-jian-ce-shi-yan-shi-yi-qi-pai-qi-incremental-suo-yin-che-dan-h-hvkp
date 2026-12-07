@@ -10,7 +10,11 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from lab_rig_index.assay_slot_planner import AssayRequest, AssaySlotPlannerService, PlanEvalCase
+from lab_rig_index.assay_slot_planner import (
+    AssayRequest,
+    AssaySlotPlannerService,
+    PlanEvalCase,
+)
 from lab_rig_index.bench_gen_pointer import BenchGenPointerService, StaleGenerationError
 from lab_rig_index.calib_drift_rollback import CalibDriftRollbackService, CalibrationAlert
 from lab_rig_index.cert_shard_posting import CertShardPostingService
@@ -18,6 +22,7 @@ from lab_rig_index.core import GenerationSnapshotStore, LabIndexError, read_lab_
 from lab_rig_index.dead_booking_reaper import DeadBookingReaperService
 from lab_rig_index.lab_snapshot_audit import LabSnapshotAuditService
 from lab_rig_index.rig_calendar_ingest import RigCalendarIngestService
+from lab_rig_index.split_booking_planner import SplitBookingPlannerService, SplitBookingRequest
 
 
 def _sample_dir() -> Path:
@@ -67,6 +72,12 @@ class LabIndexWorkspace:
             policy=self.policy,
         )
         self.slot_planner = AssaySlotPlannerService(
+            shard_posting=self.shard_posting,
+            calendar_ingest=self.calendar_ingest,
+            gen_pointer=self.gen_pointer,
+            policy=self.policy,
+        )
+        self.split_planner = SplitBookingPlannerService(
             shard_posting=self.shard_posting,
             calendar_ingest=self.calendar_ingest,
             gen_pointer=self.gen_pointer,
@@ -254,6 +265,25 @@ def build_cli_parser() -> argparse.ArgumentParser:
     pl.add_argument("--window", default="120,360")
     pl.add_argument("--duration", type=int, default=60)
 
+    sp = sub.add_parser("split-plan", help="Plan same-rig split and cross-rig relay combo slots")
+    sp.add_argument("--request-id", default="REQ-CLI-SPLIT")
+    sp.add_argument("--shard", default="CHEM-LCMS")
+    sp.add_argument("--certs", default="CNAS-PEST-01,CMA-ADD-05")
+    sp.add_argument("--window", default="0,1440")
+    sp.add_argument("--duration", type=int, default=120)
+    sp.add_argument("--min-segment", type=int, default=30)
+    sp.add_argument("--handoff-gap", type=int, default=20)
+
+    sb = sub.add_parser("split-book", help="Atomically submit all segments of a combo plan")
+    sb.add_argument("--request-id", default="REQ-CLI-SPLIT")
+    sb.add_argument("--shard", default="CHEM-LCMS")
+    sb.add_argument("--certs", default="CNAS-PEST-01,CMA-ADD-05")
+    sb.add_argument("--window", default="0,1440")
+    sb.add_argument("--duration", type=int, default=120)
+    sb.add_argument("--min-segment", type=int, default=30)
+    sb.add_argument("--handoff-gap", type=int, default=20)
+    sb.add_argument("--plan-index", type=int, default=0, help="Zero-based rank of the plan to commit")
+
     rb = sub.add_parser("rollback", help="Trigger calibration drift rollback for a rig")
     rb.add_argument("--rig-id", required=True)
     rb.add_argument("--shard-id", default="CHEM-LCMS")
@@ -289,6 +319,40 @@ def main(argv: list[str] | None = None) -> int:
                 duration_minutes=args.duration,
             )
             out = asdict(ws.slot_planner.plan_request(req, ws.current_records))
+        elif args.command in ("split-plan", "split-book"):
+            ws = LabIndexWorkspace(db_path=db_path, snapshot_dir=snap_dir, policy_file=policy_file)
+            ws_str, we_str = args.window.split(",", 1)
+            split_req = SplitBookingRequest(
+                request_id=args.request_id,
+                shard_id=args.shard,
+                required_certs=tuple(c.strip().upper() for c in args.certs.split(",") if c.strip()),
+                window_start=int(ws_str),
+                window_end=int(we_str),
+                duration_minutes=args.duration,
+                min_segment_minutes=args.min_segment,
+                handoff_gap_minutes=args.handoff_gap,
+            )
+            plan_result = ws.split_planner.plan_combo_slots(split_req, ws.current_records)
+            if args.command == "split-plan":
+                out = asdict(plan_result)
+            else:
+                if plan_result.status != "PLANNED":
+                    raise LabIndexError(plan_result.status, "No confirmable combo plan available to commit")
+                if not 0 <= args.plan_index < len(plan_result.ranked_plans):
+                    raise LabIndexError(
+                        "COMBO_PLAN_INDEX_OUT_OF_RANGE",
+                        f"plan_index={args.plan_index} but only {len(plan_result.ranked_plans)} plans exist",
+                    )
+                chosen = plan_result.ranked_plans[args.plan_index]
+                receipt, updated = ws.split_planner.submit_combo_booking(
+                    request=split_req,
+                    plan=chosen,
+                    rig_records=ws.current_records,
+                    store=ws.store,
+                    expected_active_gen_id=ws.gen_pointer.current_gen_id(),
+                )
+                ws.current_records = {**ws.current_records, **updated}
+                out = {"plan": asdict(plan_result), "receipt": asdict(receipt)}
         elif args.command == "rollback":
             ws = LabIndexWorkspace(db_path=db_path, snapshot_dir=snap_dir, policy_file=policy_file)
             cur_gen = ws.gen_pointer.current_gen_id()

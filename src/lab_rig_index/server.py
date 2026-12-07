@@ -18,6 +18,7 @@ from lab_rig_index.bench_gen_pointer import StaleGenerationError
 from lab_rig_index.calib_drift_rollback import CalibrationAlert
 from lab_rig_index.cli import LabIndexWorkspace
 from lab_rig_index.core import LabIndexError
+from lab_rig_index.split_booking_planner import SplitBookingRequest
 
 
 def split_route_segments(raw_url: str) -> tuple[tuple[str, ...], dict[str, list[str]]]:
@@ -27,6 +28,21 @@ def split_route_segments(raw_url: str) -> tuple[tuple[str, ...], dict[str, list[
     return segments, parse_qs(parsed.query)
 
 
+def _parse_split_request(payload: dict[str, Any], default_request_id: str, ws: LabIndexWorkspace) -> SplitBookingRequest:
+    """Build a SplitBookingRequest from an HTTP JSON payload with policy-backed defaults."""
+    cfg = ws.policy.get("split_booking_planner", {})
+    return SplitBookingRequest(
+        request_id=str(payload.get("request_id", default_request_id)),
+        shard_id=str(payload["shard_id"]),
+        required_certs=tuple(str(c).upper() for c in payload.get("required_certs", [])),
+        window_start=int(payload["window_start"]),
+        window_end=int(payload["window_end"]),
+        duration_minutes=int(payload["duration_minutes"]),
+        min_segment_minutes=int(payload.get("min_segment_minutes", cfg.get("min_segment_minutes", 30))),
+        handoff_gap_minutes=int(payload.get("handoff_gap_minutes", cfg.get("handoff_gap_minutes", 20))),
+    )
+
+
 ROUTE_CATALOG: list[dict[str, str]] = [
     {"method": "GET", "path": "/healthz"},
     {"method": "GET", "path": "/routes"},
@@ -34,6 +50,8 @@ ROUTE_CATALOG: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/generation/switch"},
     {"method": "POST", "path": "/api/shards/query"},
     {"method": "POST", "path": "/api/planner/schedule"},
+    {"method": "POST", "path": "/api/split/plans"},
+    {"method": "POST", "path": "/api/split/book"},
     {"method": "POST", "path": "/api/rollback/drift"},
     {"method": "POST", "path": "/api/reaper/sweep"},
     {"method": "GET", "path": "/api/audit/conservation"},
@@ -97,6 +115,37 @@ def handle_split_route(
             )
             plan = ws.slot_planner.plan_request(req, ws.current_records)
             return HTTPStatus.OK, asdict(plan)
+
+        if verb == "POST" and segments == ("api", "split", "plans"):
+            split_req = _parse_split_request(payload, default_request_id="REQ-HTTP-SPLIT", ws=ws)
+            result = ws.split_planner.plan_combo_slots(split_req, ws.current_records)
+            return HTTPStatus.OK, asdict(result)
+
+        if verb == "POST" and segments == ("api", "split", "book"):
+            split_req = _parse_split_request(payload, default_request_id="REQ-HTTP-SPLIT", ws=ws)
+            plan_result = ws.split_planner.plan_combo_slots(split_req, ws.current_records)
+            if plan_result.status != "PLANNED":
+                return HTTPStatus.BAD_REQUEST, {
+                    "code": plan_result.status,
+                    "error": "No confirmable combo plan available",
+                    "diagnostics": list(plan_result.diagnostics),
+                }
+            plan_index = int(payload.get("plan_index", 0))
+            if not 0 <= plan_index < len(plan_result.ranked_plans):
+                return HTTPStatus.BAD_REQUEST, {
+                    "code": "COMBO_PLAN_INDEX_OUT_OF_RANGE",
+                    "error": f"plan_index={plan_index} but only {len(plan_result.ranked_plans)} plans exist",
+                }
+            chosen = plan_result.ranked_plans[plan_index]
+            receipt, updated = ws.split_planner.submit_combo_booking(
+                request=split_req,
+                plan=chosen,
+                rig_records=ws.current_records,
+                store=ws.store,
+                expected_active_gen_id=ws.gen_pointer.current_gen_id(),
+            )
+            ws.current_records = {**ws.current_records, **updated}
+            return HTTPStatus.OK, asdict(receipt)
 
         if verb == "POST" and segments == ("api", "rollback", "drift"):
             alert = CalibrationAlert(

@@ -13,8 +13,9 @@ Pure Python 3.11 standard library incremental scheduling index and calibration-d
 - `src/lab_rig_index/calib_drift_rollback/`: Metrology calibration drift alert processor, affected slot revocation, and rollback manifest builder.
 - `src/lab_rig_index/dead_booking_reaper/`: Two-phase tombstone & TTL expired booking reaper reclaiming non-drifted machine hours.
 - `src/lab_rig_index/assay_slot_planner/`: Multi-channel RRF/Z-score calibrated & IPS-debiased slot planner with LogSumExp stability, batch invariance, and safe empty-positive evaluation.
+- `src/lab_rig_index/split_booking_planner/`: Same-rig split and cross-rig relay combo-slot planner with full-cert/tombstone eligibility, minimum segment length, handoff-gap serialization, and all-or-nothing WAL segment submission.
 - `src/lab_rig_index/lab_snapshot_audit/`: Minute-level machine-hour conservation verifier and SQLite-to-JSON generation snapshot parity auditor.
-- `src/lab_rig_index/cli.py`: Structured JSON CLI (`demo`, `degraded`, `plan`, `rollback`, `audit`).
+- `src/lab_rig_index/cli.py`: Structured JSON CLI (`demo`, `degraded`, `plan`, `split-plan`, `split-book`, `rollback`, `audit`).
 - `src/lab_rig_index/server.py`: Standard library `ThreadingHTTPServer` using URL path segment split routing (`GET /healthz`, `GET /routes`, and module JSON routes on port `18405`).
 
 ## Quick Verification
